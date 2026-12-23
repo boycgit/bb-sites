@@ -446,10 +446,41 @@ function zhihuMdToHtml(md) {
   // strip title line if present (title sent separately)
   text = text.replace(/^#\s+.+\n+/, "");
 
+  // 知乎公式：编辑器只识别 `<img eeimg="1|2" alt="TeX" src="//www.zhihu.com/equation?tex=...">`
+  // （1=行内公式，2=行间公式），保存后会成为原生 formula 节点并在发布页由 MathJax 渲染。
+  // 先把 LaTeX 公式抽成占位符，避免后续 HTML 转义/加粗斜体规则破坏 TeX 源码。
+  const mathList = [];
+  function stashMath(tex, eeimg) {
+    const value = String(tex || "").trim();
+    if (!value) return "";
+    const index = mathList.length;
+    mathList.push({ tex: value, eeimg: eeimg });
+    return "@@ZHMATH" + index + "@@";
+  }
+  function mathHtml(item) {
+    const alt = String(item.tex)
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+    return (
+      '<img eeimg="' + item.eeimg + '" src="//www.zhihu.com/equation?tex=' +
+      encodeURIComponent(item.tex) + '" alt="' + alt + '"/>'
+    );
+  }
+
   const codes = [];
   text = text.replace(/```[\w]*\n([\s\S]*?)```/g, function (_, code) {
     codes.push(code);
     return "@@CODE" + (codes.length - 1) + "@@";
+  });
+
+  // 行间公式：\[...\] 与 $$...$$（可跨行）
+  text = text.replace(/\\\[([\s\S]*?)\\\]/g, function (_, tex) {
+    return stashMath(tex, "2");
+  });
+  text = text.replace(/\$\$([\s\S]*?)\$\$/g, function (_, tex) {
+    return stashMath(tex, "2");
   });
 
   function esc(s) {
@@ -459,6 +490,25 @@ function zhihuMdToHtml(md) {
       .replace(/>/g, "&gt;");
   }
   function inline(s) {
+    s = String(s);
+    const tokens = [];
+    function keep(html) {
+      tokens.push(html);
+      return "@@ZHKEEP" + (tokens.length - 1) + "@@";
+    }
+    // 先保护行内代码，避免代码里的 $ 或公式语法被误判
+    s = s.replace(/`([^`\n]+)`/g, function (_, code) {
+      return keep("<code>" + esc(code) + "</code>");
+    });
+    // 行内公式：\(...\) 与 $...$
+    s = s.replace(/\\\(([^\n]*?)\\\)/g, function (_, tex) {
+      const value = String(tex || "").trim();
+      return value ? keep(mathHtml({ tex: value, eeimg: "1" })) : "";
+    });
+    s = s.replace(/(^|[^\\$])\$(?!\$|\s)([^\n$]*?[^\s$])\$(?!\$)/g, function (full, prefix, tex) {
+      const value = String(tex || "").trim();
+      return value ? prefix + keep(mathHtml({ tex: value, eeimg: "1" })) : full;
+    });
     s = esc(s);
     // images already replaced to HTML placeholders like @@IMG0@@
     s = s.replace(/@@IMG(\d+)@@/g, function (_, i) {
@@ -468,9 +518,16 @@ function zhihuMdToHtml(md) {
       return '<img src="' + src + '" alt="' + esc(alt) + '"/>';
     });
     s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
-    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
     s = s.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
     s = s.replace(/\*([^*]+)\*/g, "<i>$1</i>");
+    // 还原公式占位符（必须在 HTML 转义与加粗/斜体规则之后）
+    s = s.replace(/@@ZHMATH(\d+)@@/g, function (_, i) {
+      const item = mathList[Number(i)];
+      return item ? mathHtml(item) : "";
+    });
+    s = s.replace(/@@ZHKEEP(\d+)@@/g, function (_, i) {
+      return tokens[Number(i)] || "";
+    });
     return s;
   }
 
